@@ -350,3 +350,18 @@ func TestGenerateHostsSkipFallback(t *testing.T) {
 		},
 	}, result)
 }
+
+func TestLoopbackMirrorPreservesOriginTLS(t *testing.T) {
+	cfg := &mockConfig{
+		mirrors: map[string]*cri.RegistryMirrorConfig{"registry.test": {MirrorEndpoints: []cri.RegistryEndpointConfig{{EndpointEndpoint: "http://127.0.0.1:3172", PeerCache: cri.PeerCacheOnly}}}},
+		tlses:   map[string]*cri.RegistryTLSConfig{"registry.test": {TLSCA: []byte("origin CA")}},
+	}
+	hosts, err := containerd.GenerateHosts(cfg, "/hosts")
+	require.NoError(t, err)
+	files := hosts.Directories["registry.test"].Files
+	require.Len(t, files, 2)
+	require.Equal(t, "origin CA", string(files[0].Contents))
+	require.Contains(t, string(files[1].Contents), "server = 'https://registry.test'")
+	require.Contains(t, string(files[1].Contents), "ca = '/hosts/registry.test/registry.test-ca.crt'")
+	require.Contains(t, string(files[1].Contents), "[host.'http://127.0.0.1:3172']")
+}

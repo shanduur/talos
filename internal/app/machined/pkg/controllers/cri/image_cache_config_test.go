@@ -491,3 +491,18 @@ func (mock *mockServiceRunner) Stop(ctx context.Context, serviceIDs ...string) e
 func (mock *mockServiceRunner) IsServiceRunning() bool {
 	return mock.running.Load()
 }
+
+func (suite *ImageCacheConfigSuite) TestPeersWithoutVolumes() {
+	cache := cricfg.NewImageCacheConfigV1Alpha1()
+	cache.PeerRepositoryList = []string{"registry.test/team/demo"}
+	cfg := config.NewMachineConfig(must(container.New(cache)))
+	suite.Create(cfg)
+	suite.Require().Eventually(suite.serviceRunner.IsServiceRunning, time.Second, 10*time.Millisecond)
+	ctest.AssertNoResource[*block.VolumeConfig](suite, crictrl.VolumeImageCacheISO)
+	ctest.AssertNoResource[*block.VolumeConfig](suite, crictrl.VolumeImageCacheDISK)
+	service := v1alpha1res.NewService(crictrl.RegistrydServiceID)
+	service.TypedSpec().Running = true
+	suite.Create(service)
+	suite.Destroy(cfg)
+	suite.Require().Eventually(func() bool { return !suite.serviceRunner.IsServiceRunning() }, time.Second, 10*time.Millisecond)
+}

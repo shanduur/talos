@@ -1,0 +1,18 @@
+# Apply on all cluster members. All cluster nodes with a valid node identity may read
+# these repositories. Allow TCP 3173 between discovered members.
+apiVersion: v1alpha1
+kind: ImageCacheConfig
+local:
+  enabled: false
+peerRepositories:
+  - "registry.test/team/demo"
+---
+# Optional for consumers. On sources this keeps the original compressed
+# layers after unpack, at the cost of their compressed size across ALL CRI
+# images (deduplicated). Applying this document restarts CRI.
+apiVersion: v1alpha1
+kind: CRICustomizationConfig
+name: retain-layers
+content: |
+  [plugins."io.containerd.cri.v1.images"]
+    discard_unpacked_layers = false

@@ -7,6 +7,7 @@ package cri
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/cosi-project/runtime/pkg/controller"
 	"github.com/cosi-project/runtime/pkg/safe"
@@ -120,20 +121,12 @@ func (ctrl *RegistriesConfigController) Run(ctx context.Context, r controller.Ru
 				}
 			}
 
-			if imageCacheConfig != nil && imageCacheConfig.TypedSpec().Status == cri.ImageCacheStatusReady {
-				// if the '*' was configured, we just use it, otherwise create it so that we can inject the registryd
-				if _, hasStar := spec.RegistryMirrors["*"]; !hasStar {
-					spec.RegistryMirrors["*"] = &cri.RegistryMirrorConfig{}
-				}
-
-				// inject the registryd mirror endpoint as the first one for all registries
-				for registry := range spec.RegistryMirrors {
-					spec.RegistryMirrors[registry].MirrorEndpoints = append(
-						[]cri.RegistryEndpointConfig{{EndpointEndpoint: "http://" + constants.RegistrydListenAddress}},
-						spec.RegistryMirrors[registry].MirrorEndpoints...,
-					)
-				}
+			static := imageCacheConfig != nil && imageCacheConfig.TypedSpec().Status == cri.ImageCacheStatusReady
+			var patterns []string
+			if cfg != nil && cfg.Config().ImageCacheConfig() != nil {
+				patterns = cfg.Config().ImageCacheConfig().PeerRepositories()
 			}
+			configureRegistryD(spec, patterns, static)
 
 			return nil
 		}); err != nil {
@@ -154,4 +147,64 @@ func clearInit[M ~map[K]V, K comparable, V any](m M) M {
 	clear(m)
 
 	return m
+}
+
+func configureRegistryD(spec *cri.RegistriesConfigSpec, patterns []string, static bool) {
+	peers := map[string]bool{}
+	for _, pattern := range patterns {
+		host, _, _ := strings.Cut(pattern, "/")
+		peers[host] = true
+	}
+
+	mirrors := spec.RegistryMirrors
+	if static || peers["*"] {
+		if mirrors["*"] == nil {
+			mirrors["*"] = &cri.RegistryMirrorConfig{}
+		}
+	}
+
+	// Registry-specific hosts.toml files shadow _default, including TLS-only entries.
+	if peers["*"] {
+		for host := range spec.RegistryTLSs {
+			peers[host] = true
+		}
+		for host := range spec.RegistryAuths {
+			peers[host] = true
+		}
+	}
+	for host := range peers {
+		if mirrors[host] == nil {
+			mirror := &cri.RegistryMirrorConfig{}
+			if wildcard := mirrors["*"]; wildcard != nil {
+				*mirror = *wildcard
+			}
+			mirrors[host] = mirror
+		}
+	}
+
+	for host, mirror := range mirrors {
+		switch {
+		case peers["*"] || peers[host]:
+			mode := cri.PeerCacheOnly
+			if static {
+				mode = cri.PeerCacheWithStatic
+			}
+			prependRegistryD(mirror, mode)
+		case static:
+			prependRegistryD(mirror, cri.PeerCacheDisabled)
+		}
+	}
+}
+
+func prependRegistryD(mirror *cri.RegistryMirrorConfig, mode cri.PeerCache) {
+	const endpoint = "http://" + constants.RegistrydListenAddress
+	// Preserve the position and capabilities of an explicitly configured
+	// registryd. Repeating a host table also makes hosts.toml invalid.
+	for _, existing := range mirror.MirrorEndpoints {
+		if existing.EndpointEndpoint == endpoint {
+			return
+		}
+	}
+
+	mirror.MirrorEndpoints = append([]cri.RegistryEndpointConfig{{EndpointEndpoint: endpoint, PeerCache: mode}}, mirror.MirrorEndpoints...)
 }

@@ -138,8 +138,10 @@ func (ctrl *ImageCacheConfigController) Run(ctx context.Context, r controller.Ru
 			return fmt.Errorf("error getting service: %w", err)
 		}
 
-		// image cache is disabled
+		// Only the local cache needs volumes.
 		imageCacheDisabled := cfg == nil || cfg.Config().ImageCacheConfig() == nil || !cfg.Config().ImageCacheConfig().LocalEnabled()
+
+		peers := cfg != nil && cfg.Config().ImageCacheConfig() != nil && len(cfg.Config().ImageCacheConfig().PeerRepositories()) > 0
 
 		var (
 			status     cri.ImageCacheStatus
@@ -178,7 +180,7 @@ func (ctrl *ImageCacheConfigController) Run(ctx context.Context, r controller.Ru
 			}
 		}
 
-		if status == cri.ImageCacheStatusPreparing && len(roots) > 0 {
+		if peers || (status == cri.ImageCacheStatusPreparing && len(roots) > 0) {
 			_, running, err := ctrl.V1Alpha1ServiceManager.IsRunning(RegistrydServiceID)
 			if err != nil {
 				ctrl.V1Alpha1ServiceManager.Load(services.NewRegistryD())
@@ -190,14 +192,14 @@ func (ctrl *ImageCacheConfigController) Run(ctx context.Context, r controller.Ru
 				}
 			}
 
-			if registryDService != nil && registryDService.TypedSpec().Running && registryDService.TypedSpec().Healthy {
+			if len(roots) > 0 && registryDService != nil && registryDService.TypedSpec().Running && registryDService.TypedSpec().Healthy {
 				status = cri.ImageCacheStatusReady
 			}
 		}
 
 		// do some cleanup on disabled status
 		if status == cri.ImageCacheStatusDisabled {
-			if registryDService != nil {
+			if !peers && registryDService != nil {
 				_, running, err := ctrl.V1Alpha1ServiceManager.IsRunning(RegistrydServiceID)
 
 				if err == nil && running {
@@ -206,7 +208,7 @@ func (ctrl *ImageCacheConfigController) Run(ctx context.Context, r controller.Ru
 					}
 				}
 			} else if imageCacheDisabled {
-				// if the service is not running, remove the volume mount requests
+				// Peer-only operation can release the local cache mounts.
 				vmrs, err := safe.ReaderListAll[*block.VolumeMountRequest](ctx, r)
 				if err != nil {
 					return fmt.Errorf("error listing volume mount requests: %w", err)

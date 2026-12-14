@@ -55,13 +55,13 @@ func NewTagFetcher(reg cri.Registries) verify.TagFetcher {
 			return nil, fmt.Errorf("failed to get registry hosts for %q: %w", registryDomain, err)
 		}
 
-		if len(registryHosts) == 0 {
-			return nil, fmt.Errorf("no registry hosts for %q: %w", registryDomain, errdefs.ErrNotFound)
-		}
-
 		var firstErr error
 
 		for _, h := range registryHosts {
+			if !h.Capabilities.Has(docker.HostCapabilityResolve) {
+				continue
+			}
+
 			body, err := fetchManifestByTagFromHost(ctx, h, repo, tag, expectedDigest)
 			if err == nil {
 				return body, nil
@@ -72,6 +72,10 @@ func NewTagFetcher(reg cri.Registries) verify.TagFetcher {
 			if firstErr == nil || (errdefs.IsNotFound(firstErr) && !errdefs.IsNotFound(err)) {
 				firstErr = err
 			}
+		}
+
+		if firstErr == nil {
+			return nil, fmt.Errorf("no registry hosts for %q: %w", registryDomain, errdefs.ErrNotFound)
 		}
 
 		return nil, firstErr

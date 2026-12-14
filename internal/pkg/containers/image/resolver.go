@@ -85,6 +85,11 @@ func RegistryHosts(reg cri.Registries) docker.RegistryHosts {
 				}
 			}
 
+			capabilities := docker.HostCapabilityResolve | docker.HostCapabilityPull | docker.HostCapabilityReferrers
+			if endpoint.PullOnly {
+				capabilities = docker.HostCapabilityPull
+			}
+
 			uu := u
 
 			registries = append(registries, docker.RegistryHost{
@@ -102,7 +107,7 @@ func RegistryHosts(reg cri.Registries) docker.RegistryHosts {
 				Host:         uu.Host,
 				Scheme:       uu.Scheme,
 				Path:         uu.Path,
-				Capabilities: docker.HostCapabilityResolve | docker.HostCapabilityPull | docker.HostCapabilityReferrers,
+				Capabilities: capabilities,
 			})
 		}
 
@@ -114,12 +119,17 @@ func RegistryHosts(reg cri.Registries) docker.RegistryHosts {
 type EndpointEntry struct {
 	Endpoint     string
 	OverridePath bool
+	PullOnly     bool
 }
 
 // RegistryEndpointEntriesFromConfig returns registry endpoints per host.
 func RegistryEndpointEntriesFromConfig(host string, reg config.RegistryMirrorConfig) ([]EndpointEntry, error) {
 	entries := xslices.Map(reg.Endpoints(), func(endpoint config.RegistryEndpointConfig) EndpointEntry {
-		return EndpointEntry{Endpoint: endpoint.Endpoint(), OverridePath: endpoint.OverridePath()}
+		return EndpointEntry{
+			Endpoint:     endpoint.Endpoint(),
+			OverridePath: endpoint.OverridePath(),
+			PullOnly:     cri.PeerCacheMode(endpoint) == cri.PeerCacheOnly,
+		}
 	})
 
 	if reg.SkipFallback() {

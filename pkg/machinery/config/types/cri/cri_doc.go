@@ -84,10 +84,19 @@ func (ImageCacheConfigV1Alpha1) Doc() *encoder.Doc {
 				Description: "Local (to the machine) image cache configuration.",
 				Comments:    [3]string{"" /* encoder.HeadComment */, "Local (to the machine) image cache configuration." /* encoder.LineComment */, "" /* encoder.FootComment */},
 			},
+			{
+				Name:        "peerRepositories",
+				Type:        "[]string",
+				Note:        "",
+				Description: "Repositories to fetch from and serve to cluster peers by SHA-256 digest.\nConfigure all cluster members that may own provider records. Each checks its own list. An empty list disables sharing independently of the static cache.\nTags still resolve through the static cache or configured registries.\nNodes periodically advertise retained content to up to two members selected by repository and digest.\nAfter a static miss, the cache queries these owners and contacts only advertised providers.\nLookup and initial response headers share three seconds. A miss follows the configured mirror and fallback policy.\nStreaming reads time out after 30 seconds without data.\nFor blobs of 8 to 512 MiB, the cache can fetch 4 MiB ranges from up to four providers in parallel.\nIt retries unavailable ranges and verifies the assembled SHA-256 digest before delivery.\nEach node stages up to two blobs under /var and serves up to four concurrent content requests.\n\nUse fully qualified repository names without tags or digests. The host and port must match exactly.\nAppend `/*` to a registry or namespace to include all descendants. For example, `ghcr.io/example/*` matches\n`ghcr.io/example/team/app` and excludes `ghcr.io/example2/app`. Quote wildcards in YAML.\n**Warning** Authenticated cluster nodes can read cached private images in every allowed repository\nwithout credentials for the original registry. A standalone `\"*\"` shares all repositories.\n\nEnable cluster member discovery and allow TCP 3173 between discovered addresses.\nMutual TLS requires a Talos API server certificate valid for the destination IP and a bootstrapped,\nrotating kubelet client certificate. The client node name and source IP must match a discovered member.\n\nBy default CRI discards compressed layers after unpack. For offline pulls, set `discard_unpacked_layers = false`\nunder `[plugins.\"io.containerd.cri.v1.images\"]` in the TOML content of a CRICustomizationConfig on source nodes.\nWait for CRI to restart and become healthy before pulling images to populate the cache.\nRetention uses additional disk space for compressed layers across all CRI images, including those outside the allowlist.\nShared layers are stored once.",
+				Comments:    [3]string{"" /* encoder.HeadComment */, "Repositories to fetch from and serve to cluster peers by SHA-256 digest." /* encoder.LineComment */, "" /* encoder.FootComment */},
+			},
 		},
 	}
 
 	doc.AddExample("", exampleImageCacheConfigVAlpha1())
+
+	doc.AddExample("", examplePeerImageCacheConfig())
 
 	return doc
 }

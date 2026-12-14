@@ -18,6 +18,29 @@ import (
 	"github.com/siderolabs/talos/pkg/machinery/resources/cri"
 )
 
+func TestPeerCacheEndpointYAML(t *testing.T) {
+	for _, tc := range []struct {
+		mode cri.PeerCache
+		text string
+	}{
+		{cri.PeerCacheDisabled, ""},
+		{cri.PeerCacheOnly, "peerCache: peer\n"},
+		{cri.PeerCacheWithStatic, "peerCache: static+peer\n"},
+	} {
+		endpoint := cri.RegistryEndpointConfig{PeerCache: tc.mode}
+		data, err := yaml.Marshal(endpoint)
+		require.NoError(t, err)
+		assert.Equal(t, "endpoint: \"\"\noverridePath: false\n"+tc.text, string(data))
+
+		var decoded cri.RegistryEndpointConfig
+		require.NoError(t, yaml.Unmarshal(data, &decoded))
+		assert.Equal(t, tc.mode, cri.PeerCacheMode(decoded))
+	}
+
+	var endpoint cri.RegistryEndpointConfig
+	require.Error(t, yaml.Unmarshal([]byte("peerCache: invalid\n"), &endpoint))
+}
+
 func TestRegisterResource(t *testing.T) {
 	ctx := t.Context()
 

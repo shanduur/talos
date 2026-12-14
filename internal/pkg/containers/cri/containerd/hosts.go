@@ -101,38 +101,24 @@ func GenerateHosts(cfg cri.Registries, basePath string) (*HostsConfig, error) {
 		}
 	}
 
-	// process mirrors
-	for registryName, endpoints := range cfg.Mirrors() {
-		directoryName := hostDirectory(registryName)
-
-		directory := &HostsDirectory{}
-
-		var hostsConfig HostsConfiguration
-
-		for _, endpoint := range endpoints.Endpoints() {
-			u, err := url.Parse(endpoint.Endpoint())
+	// TLS-only registries and peer mirrors both need the original registry's
+	// CA and client identity on the root entry.
+	writeHosts := func(hostname string, directory *HostsDirectory, hostsConfig HostsConfiguration, originTLS bool) error {
+		directoryName := hostDirectory(hostname)
+		if originTLS {
+			host, err := docker.DefaultHost(hostname)
 			if err != nil {
-				return nil, fmt.Errorf("error parsing endpoint %q for host %q: %w", endpoint, registryName, err)
+				return err
 			}
 
-			hostEntry := HostEntry{
-				Host:         endpoint.Endpoint(),
-				Capabilities: []string{"pull", "resolve"}, // TODO: we should make it configurable eventually
-				OverridePath: endpoint.OverridePath(),
-			}
-
-			configureEndpoint(u.Host, directoryName, &hostEntry.HostToml, directory)
-
-			hostsConfig.HostEntries = append(hostsConfig.HostEntries, hostEntry)
-		}
-
-		if endpoints.SkipFallback() {
-			hostsConfig.DisableFallback()
+			root := HostEntry{Host: "https://" + host}
+			configureEndpoint(hostname, directoryName, &root.HostToml, directory)
+			hostsConfig.RootEntry = optional.Some(root)
 		}
 
 		cfgOut, err := hostsConfig.RenderTOML()
 		if err != nil {
-			return nil, err
+			return err
 		}
 
 		directory.Files = append(
@@ -145,6 +131,50 @@ func GenerateHosts(cfg cri.Registries, basePath string) (*HostsConfig, error) {
 		)
 
 		config.Directories[directoryName] = directory
+
+		return nil
+	}
+
+	// process mirrors
+	for registryName, endpoints := range cfg.Mirrors() {
+		directoryName := hostDirectory(registryName)
+
+		directory := &HostsDirectory{}
+
+		var hostsConfig HostsConfiguration
+
+		configured := endpoints.Endpoints()
+		for _, endpoint := range configured {
+			u, err := url.Parse(endpoint.Endpoint())
+			if err != nil {
+				return nil, fmt.Errorf("error parsing endpoint %q for host %q: %w", endpoint, registryName, err)
+			}
+
+			hostEntry := HostEntry{
+				Host:         endpoint.Endpoint(),
+				Capabilities: []string{"pull", "resolve"}, // TODO: we should make it configurable eventually
+				OverridePath: endpoint.OverridePath(),
+			}
+
+			if cri.PeerCacheMode(endpoint) == cri.PeerCacheOnly {
+				hostEntry.Capabilities = []string{"pull"}
+			}
+
+			configureEndpoint(u.Host, directoryName, &hostEntry.HostToml, directory)
+
+			hostsConfig.HostEntries = append(hostsConfig.HostEntries, hostEntry)
+		}
+
+		originTLS := false
+		if endpoints.SkipFallback() {
+			hostsConfig.DisableFallback()
+		} else if len(configured) > 0 && cri.PeerCacheMode(configured[0]) != cri.PeerCacheDisabled && cfg.TLSs()[registryName] != nil {
+			originTLS = true
+		}
+
+		if err := writeHosts(registryName, directory, hostsConfig, originTLS); err != nil {
+			return nil, err
+		}
 	}
 
 	// process TLS config for non-mirrored endpoints (even if they were already processed)
@@ -166,40 +196,9 @@ func GenerateHosts(cfg cri.Registries, basePath string) (*HostsConfig, error) {
 			return nil, errors.New("wildcard host TLS configuration is not supported")
 		}
 
-		directory := &HostsDirectory{}
-
-		defaultHost, err := docker.DefaultHost(hostname)
-		if err != nil {
+		if err := writeHosts(hostname, &HostsDirectory{}, HostsConfiguration{}, true); err != nil {
 			return nil, err
 		}
-
-		defaultHost = "https://" + defaultHost
-
-		rootEntry := HostEntry{
-			Host: defaultHost,
-		}
-
-		configureEndpoint(hostname, directoryName, &rootEntry.HostToml, directory)
-
-		hostsToml := HostsConfiguration{
-			RootEntry: optional.Some(rootEntry),
-		}
-
-		cfgOut, err := hostsToml.RenderTOML()
-		if err != nil {
-			return nil, err
-		}
-
-		directory.Files = append(
-			directory.Files,
-			&HostsFile{
-				Name:     "hosts.toml",
-				Mode:     0o600,
-				Contents: cfgOut,
-			},
-		)
-
-		config.Directories[directoryName] = directory
 	}
 
 	return config, nil

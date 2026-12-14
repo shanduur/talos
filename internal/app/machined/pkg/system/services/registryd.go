@@ -75,6 +75,6 @@ func (r *registryD) Runner(rt runtime.Runtime) (runner.Runner, error) {
 			}
 		}
 
-		return registry.NewService(registry.NewMultiPathFS(it), logger).Run(ctx)
+		return registry.NewService(registry.NewMultiPathFS(it), logger).Run(ctx, registry.WithPeers(st))
 	}, runner.WithLoggingManager(rt.Logging())), nil
 }

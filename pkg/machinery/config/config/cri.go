@@ -72,4 +72,5 @@ type RegistryTLSConfig interface {
 // ImageCacheConfig describes the image cache configuration.
 type ImageCacheConfig interface {
 	LocalEnabled() bool
+	PeerRepositories() []string
 }

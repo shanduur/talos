@@ -391,3 +391,50 @@ func TestConfigSuite(t *testing.T) {
 		},
 	})
 }
+
+func (suite *ConfigSuite) TestPeerRegistry() {
+	cache := criconfig.NewImageCacheConfigV1Alpha1()
+	cache.PeerRepositoryList = []string{"registry.test/team/*", "registry.test/other/*", "port.test:5000/*"}
+	mirror := criconfig.NewRegistryMirrorConfigV1Alpha1("*")
+	mirror.RegistrySkipFallback = new(true)
+	mirror.RegistryEndpoints = []criconfig.RegistryEndpoint{{EndpointURL: meta.URL{URL: ensure.Value(url.Parse("https://mirror.test"))}}}
+	cfg := config.NewMachineConfig(must(container.New(cache, mirror)))
+	suite.Create(cfg)
+	ctest.AssertResource(suite, crires.RegistriesConfigID, func(r *crires.RegistriesConfig, a *assert.Assertions) {
+		original := crires.RegistryEndpointConfig{EndpointEndpoint: "https://mirror.test"}
+		a.Equal(map[string]*crires.RegistryMirrorConfig{
+			"*":              {MirrorSkipFallback: true, MirrorEndpoints: []crires.RegistryEndpointConfig{original}},
+			"registry.test":  {MirrorSkipFallback: true, MirrorEndpoints: []crires.RegistryEndpointConfig{{EndpointEndpoint: "http://" + constants.RegistrydListenAddress, PeerCache: crires.PeerCacheOnly}, original}},
+			"port.test:5000": {MirrorSkipFallback: true, MirrorEndpoints: []crires.RegistryEndpointConfig{{EndpointEndpoint: "http://" + constants.RegistrydListenAddress, PeerCache: crires.PeerCacheOnly}, original}},
+		}, r.TypedSpec().RegistryMirrors)
+	})
+
+	// Removing the allowlist must also remove the synthesized host.
+	suite.Destroy(cfg)
+	suite.Create(config.NewMachineConfig(must(container.New(mirror))))
+	ctest.AssertResource(suite, crires.RegistriesConfigID, func(r *crires.RegistriesConfig, a *assert.Assertions) {
+		a.Equal(map[string]*crires.RegistryMirrorConfig{
+			"*": {MirrorSkipFallback: true, MirrorEndpoints: []crires.RegistryEndpointConfig{{EndpointEndpoint: "https://mirror.test"}}},
+		}, r.TypedSpec().RegistryMirrors)
+	})
+}
+
+func (suite *ConfigSuite) TestGlobalPeerRegistry() {
+	cache := criconfig.NewImageCacheConfigV1Alpha1()
+	cache.PeerRepositoryList = []string{"*", "registry.test/team/*"}
+	mirror := criconfig.NewRegistryMirrorConfigV1Alpha1("other.test")
+	mirror.RegistrySkipFallback = new(true)
+	mirror.RegistryEndpoints = []criconfig.RegistryEndpoint{{EndpointURL: meta.URL{URL: ensure.Value(url.Parse("https://mirror.test"))}}}
+	tls := criconfig.NewRegistryTLSConfigV1Alpha1("tls.test")
+	auth := criconfig.NewRegistryAuthConfigV1Alpha1("auth.test")
+	auth.RegistryUsername = "user"
+	suite.Create(config.NewMachineConfig(must(container.New(cache, mirror, tls, auth))))
+	ctest.AssertResource(suite, crires.RegistriesConfigID, func(r *crires.RegistriesConfig, a *assert.Assertions) {
+		peer := crires.RegistryEndpointConfig{EndpointEndpoint: "http://" + constants.RegistrydListenAddress, PeerCache: crires.PeerCacheOnly}
+		mirrors := r.TypedSpec().RegistryMirrors
+		for _, host := range []string{"*", "registry.test", "tls.test", "auth.test"} {
+			a.Equal(&crires.RegistryMirrorConfig{MirrorEndpoints: []crires.RegistryEndpointConfig{peer}}, mirrors[host], host)
+		}
+		a.Equal(&crires.RegistryMirrorConfig{MirrorSkipFallback: true, MirrorEndpoints: []crires.RegistryEndpointConfig{peer, {EndpointEndpoint: "https://mirror.test"}}}, mirrors["other.test"])
+	})
+}

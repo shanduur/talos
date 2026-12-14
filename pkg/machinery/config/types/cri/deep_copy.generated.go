@@ -35,6 +35,10 @@ func (o *ImageCacheConfigV1Alpha1) DeepCopy() *ImageCacheConfigV1Alpha1 {
 		cp.LocalConfig.ConfigEnabled = new(bool)
 		*cp.LocalConfig.ConfigEnabled = *o.LocalConfig.ConfigEnabled
 	}
+	if o.PeerRepositoryList != nil {
+		cp.PeerRepositoryList = make([]string, len(o.PeerRepositoryList))
+		copy(cp.PeerRepositoryList, o.PeerRepositoryList)
+	}
 	return &cp
 }
 

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -23,7 +24,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/containerd/containerd/v2/core/content"
+	"github.com/containerd/errdefs"
+	"github.com/cosi-project/runtime/pkg/state"
 	"github.com/distribution/reference"
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -34,17 +36,19 @@ import (
 )
 
 // NewService creates a new instance of the registry service.
-func NewService(root fs.StatFS, logger *zap.Logger) *Service {
+func NewService(root fs.FS, logger *zap.Logger) *Service {
 	return &Service{root: root, logger: logger}
 }
 
 // Service is a container registry service.
 type Service struct {
 	logger *zap.Logger
-	root   fs.StatFS
+	root   fs.FS
+	peers  *peerCache
 }
 
 type config struct {
+	st          state.State
 	addr        string
 	tlsKeyPath  string
 	tlsCertPath string
@@ -52,6 +56,11 @@ type config struct {
 
 // Option is a functional option for configuring the service.
 type Option func(*config)
+
+// WithPeers enables native discovery when the active config allows sharing.
+func WithPeers(st state.State) Option {
+	return func(c *config) { c.st = st }
+}
 
 // WithTLS enables TLS with the given certificate and key paths.
 func WithTLS(certPath, keyPath string) Option {
@@ -88,11 +97,36 @@ func (svc *Service) Run(ctx context.Context, options ...Option) error {
 		option(cfg)
 	}
 
-	server := http.Server{Addr: cfg.addr, Handler: mux}
 	errCh := make(chan error, 1)
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+
+	server := http.Server{Addr: cfg.addr, Handler: mux, BaseContext: func(net.Listener) context.Context { return ctx }}
+
+	if cfg.st != nil {
+		svc.peers = &peerCache{
+			providers:  new(providerTable),
+			stagingDir: constants.EphemeralMountPoint,
+			assemblies: make(chan struct{}, maxAssemblies),
+			st:         cfg.st,
+			logger:     svc.logger,
+			dial:       (&net.Dialer{Timeout: time.Second}).DialContext,
+			clientPath: constants.KubeletPKIDir + "/kubelet-client-current.pem",
+		}
+
+		listener := &peerListener{serve: svc.peers.serve}
+		mux.HandleFunc("GET /healthz/peers", listener.health)
+
+		var peers sync.WaitGroup
+		defer peers.Wait()
+
+		peers.Go(func() {
+			if err := svc.peers.run(ctx, listener); err != nil {
+				svc.logger.Warn("peer sharing unavailable", zap.Error(err))
+			}
+		})
+	}
 
 	context.AfterFunc(ctx, func() {
 		svc.logger.Info("shutting down registry server", zap.String("addr", server.Addr))
@@ -109,14 +143,11 @@ func (svc *Service) Run(ctx context.Context, options ...Option) error {
 
 	if cfg.tlsCertPath != "" && cfg.tlsKeyPath != "" {
 		err = server.ListenAndServeTLS(cfg.tlsCertPath, cfg.tlsKeyPath)
-		if errors.Is(err, http.ErrServerClosed) {
-			err = nil
-		}
 	} else {
 		err = server.ListenAndServe()
-		if errors.Is(err, http.ErrServerClosed) {
-			err = nil
-		}
+	}
+	if errors.Is(err, http.ErrServerClosed) {
+		err = nil
 	}
 
 	cancel()
@@ -130,13 +161,17 @@ func (svc *Service) Run(ctx context.Context, options ...Option) error {
 
 func (svc *Service) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	if err := svc.handler(w, req); err != nil {
+		status := getStatusCode(err)
+		if svc.peers != nil && status == http.StatusNotFound && svc.peers.fetch(w, req) {
+			return
+		}
 		svc.logger.Error("failed to handle request", zap.Error(err))
-		w.WriteHeader(getStatusCode(err))
+		w.WriteHeader(status)
 	}
 }
 
 //nolint:gocyclo
-func (svc *Service) handler(w http.ResponseWriter, req *http.Request) error {
+func (svc *Service) handler(w http.ResponseWriter, req *http.Request) (returnErr error) {
 	logger := svc.logger.With(
 		zap.String("method", req.Method),
 		zap.String("url", req.URL.String()),
@@ -172,52 +207,61 @@ func (svc *Service) handler(w http.ResponseWriter, req *http.Request) error {
 		return err
 	}
 
-	var s content.Store
-	if p.isBlob {
-		s = &singleFileStore{root: svc.root, path: "blob"}
-	} else {
-		refName := handleRegistryWithPort(ref, p)
-
-		s = &singleFileStore{root: svc.root, path: filepath.Join("manifests", refName, "digest")}
+	dir := "blob"
+	if !p.isBlob {
+		dir = filepath.Join("manifests", handleRegistryWithPort(ref, p), "digest")
 	}
 
-	info, err := s.Info(req.Context(), ref.Digest())
+	dig := ref.Digest()
+	if err := dig.Validate(); err != nil {
+		return err
+	}
+
+	file, err := svc.root.Open(filepath.Join(dir, digestFilename(dig)))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errdefs.ErrNotFound) {
+			return xerrors.NewTagged[notFoundTag](err)
+		}
+
+		return err
+	}
+	defer func() { returnErr = cmp.Or(returnErr, file.Close()) }()
+
+	info, err := file.Stat()
 	if err != nil {
 		return err
 	}
 
-	w.Header().Set("Content-Length", strconv.FormatInt(info.Size, 10))
-	w.Header().Set("Docker-Content-Digest", ref.Digest().String())
+	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	w.Header().Set("Docker-Content-Digest", dig.String())
 
-	if !p.isBlob {
-		manType, manBlob, err := getManifestData(req.Context(), s, ref)
-		if err != nil {
-			return err
+	if p.isBlob {
+		reader, ok := file.(io.ReaderAt)
+		if !ok {
+			return fmt.Errorf("blob %s does not support random access", dig)
 		}
 
-		w.Header().Set("Content-Type", manType)
-
-		if req.Method == http.MethodHead {
-			return nil // nothing to do here
-		}
-
-		http.ServeContent(w, req, ref.Digest().String(), info.UpdatedAt, bytes.NewReader(manBlob))
+		http.ServeContent(w, req, dig.String(), getATime(info), io.NewSectionReader(reader, 0, info.Size()))
 
 		return nil
 	}
 
-	reader, err := s.ReaderAt(req.Context(), ocispec.Descriptor{Digest: info.Digest})
-	if err != nil {
-		return xerrors.NewTaggedf[internalErrorTag]("failed to get content reader: %w", err)
+	manifest := make([]byte, info.Size())
+	if _, err = io.ReadFull(file, manifest); err != nil {
+		return err
 	}
 
-	readerCloser := sync.OnceValue(reader.Close)
+	mediaType, err := manifestMediaType(manifest)
+	if err != nil {
+		return err
+	}
 
-	defer readerCloser() //nolint:errcheck
+	w.Header().Set("Content-Type", mediaType)
+	if req.Method != http.MethodHead {
+		http.ServeContent(w, req, dig.String(), getATime(info), bytes.NewReader(manifest))
+	}
 
-	http.ServeContent(w, req, ref.Digest().String(), info.UpdatedAt, &readSeeker{ReaderAt: reader, Size: info.Size})
-
-	return readerCloser()
+	return nil
 }
 
 func (svc *Service) resolveCanonicalRef(p params) (reference.Canonical, error) {
@@ -233,7 +277,7 @@ func (svc *Service) resolveCanonicalRef(p params) (reference.Canonical, error) {
 
 	namedTagged, ok := ref.(reference.NamedTagged)
 	if !ok {
-		return nil, xerrors.NewTaggedf[internalErrorTag]("incorrect reference type: %T", ref)
+		return nil, fmt.Errorf("incorrect reference type: %T", ref)
 	}
 
 	namedTaggedName := handleRegistryWithPort(namedTagged, p)
@@ -246,26 +290,22 @@ func (svc *Service) resolveCanonicalRef(p params) (reference.Canonical, error) {
 			return nil, xerrors.NewTagged[notFoundTag](err)
 		}
 
-		return nil, xerrors.NewTaggedf[internalErrorTag]("failed to hash manifest: %w", err)
+		return nil, fmt.Errorf("failed to hash manifest: %w", err)
 	}
 
-	digestString := strings.ReplaceAll(digest.NewDigestFromBytes(digest.SHA256, ntSum).String(), "sha256:", "sha256-")
-
-	sha256file := filepath.Join("manifests", namedTaggedName, "digest", digestString)
+	dig := digest.NewDigestFromBytes(digest.SHA256, ntSum)
+	sha256file := filepath.Join("manifests", namedTaggedName, "digest", digestFilename(dig))
 
 	sSum, err := hashFile(sha256file, svc.root)
 	if err != nil {
-		return nil, xerrors.NewTaggedf[internalErrorTag]("failed to hash '%x': %w", sSum, err)
+		return nil, fmt.Errorf("failed to hash '%x': %w", sSum, err)
 	}
 
 	if !bytes.Equal(ntSum, sSum) {
-		return nil, xerrors.NewTaggedf[internalErrorTag]("hash for '%s' is not equal for hash to '%s'", taggedFile, sha256file)
+		return nil, fmt.Errorf("hash for '%s' is not equal for hash to '%s'", taggedFile, sha256file)
 	}
 
-	return &canonical{
-		NamedTagged: namedTagged,
-		digest:      digest.NewDigestFromBytes(digest.SHA256, ntSum),
-	}, nil
+	return reference.WithDigest(namedTagged, dig)
 }
 
 func handleRegistryWithPort(namedTagged reference.Named, p params) string {
@@ -306,12 +346,11 @@ func hashFile(f string, where fs.FS) (_ []byte, returnErr error) {
 	return h.Sum(nil), nil
 }
 
-func getManifestData(ctx context.Context, store content.Store, ref reference.Canonical) (string, []byte, error) {
-	manifestBlob, err := content.ReadBlob(ctx, store, ocispec.Descriptor{Digest: ref.Digest()})
-	if err != nil {
-		return "", nil, xerrors.NewTaggedf[internalErrorTag]("failed to read content blob: %w", err)
-	}
+func digestFilename(dig digest.Digest) string {
+	return strings.Replace(dig.String(), "sha256:", "sha256-", 1)
+}
 
+func manifestMediaType(manifestBlob []byte) (string, error) {
 	var manifest struct {
 		MediaType string          `json:"mediaType"`
 		Manifests json.RawMessage `json:"manifests"`
@@ -319,8 +358,8 @@ func getManifestData(ctx context.Context, store content.Store, ref reference.Can
 		Config    json.RawMessage `json:"config"`
 	}
 
-	if err = json.Unmarshal(manifestBlob, &manifest); err != nil {
-		return "", nil, xerrors.NewTaggedf[internalErrorTag]("failed to unmarshal manifest: %w", err)
+	if err := json.Unmarshal(manifestBlob, &manifest); err != nil {
+		return "", fmt.Errorf("failed to unmarshal manifest: %w", err)
 	}
 
 	mediaType := manifest.MediaType
@@ -332,21 +371,12 @@ func getManifestData(ctx context.Context, store content.Store, ref reference.Can
 		case manifest.Layers != nil || manifest.Config != nil:
 			mediaType = ocispec.MediaTypeImageManifest
 		default:
-			return "", nil, xerrors.NewTaggedf[internalErrorTag]("media type is empty and cannot be inferred")
+			return "", fmt.Errorf("media type is empty and cannot be inferred")
 		}
 	}
 
-	return mediaType, manifestBlob, nil
+	return mediaType, nil
 }
-
-type canonical struct {
-	reference.NamedTagged
-
-	digest digest.Digest
-}
-
-func (c *canonical) String() string        { return c.NamedTagged.String() + "@" + c.digest.Encoded() }
-func (c *canonical) Digest() digest.Digest { return c.digest }
 
 func getStatusCode(err error) int {
 	switch {
@@ -354,23 +384,20 @@ func getStatusCode(err error) int {
 		return http.StatusNotFound
 	case xerrors.TagIs[badRequestTag](err):
 		return http.StatusBadRequest
-	case xerrors.TagIs[internalErrorTag](err):
-		fallthrough
 	default:
 		return http.StatusInternalServerError
 	}
 }
 
 type (
-	notFoundTag      struct{}
-	badRequestTag    struct{}
-	internalErrorTag struct{}
+	notFoundTag   struct{}
+	badRequestTag struct{}
 )
 
 func (svc *Service) tryFindRegistry(p params) (string, error) {
 	entries, err := fs.ReadDir(svc.root, "manifests")
 	if err != nil {
-		return "", xerrors.NewTaggedf[internalErrorTag]("failed to read manifests directory: %w", err)
+		return "", fmt.Errorf("failed to read manifests directory: %w", err)
 	}
 
 	for _, entry := range entries {

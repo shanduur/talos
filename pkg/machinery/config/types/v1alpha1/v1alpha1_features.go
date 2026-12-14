@@ -91,3 +91,6 @@ func (h *HostDNSConfig) LogLevel() string {
 func (i *ImageCacheConfig) LocalEnabled() bool {
 	return pointer.SafeDeref(i.CacheLocalEnabled)
 }
+
+// PeerRepositories disables peer sharing for the legacy local cache configuration.
+func (*ImageCacheConfig) PeerRepositories() []string { return nil }

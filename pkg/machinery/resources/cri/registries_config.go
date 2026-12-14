@@ -94,12 +94,30 @@ func (r *RegistryMirrorConfig) Endpoints() []config2.RegistryEndpointConfig {
 	})
 }
 
+// PeerCache describes the peer routing mode injected by the controller.
+type PeerCache int
+
+// PeerCache values.
+const (
+	PeerCacheDisabled   PeerCache = iota // disabled
+	PeerCacheOnly                        // peer
+	PeerCacheWithStatic                  // static+peer
+)
+
+// PeerCacheMode reports whether this endpoint was injected for peer sharing.
+func PeerCacheMode(endpoint config2.RegistryEndpointConfig) PeerCache {
+	ep, _ := endpoint.(RegistryEndpointConfig)
+
+	return ep.PeerCache
+}
+
 // RegistryEndpointConfig represents a single registry endpoint.
 //
 //gotagsrewrite:gen
 type RegistryEndpointConfig struct {
-	EndpointEndpoint     string `yaml:"endpoint" protobuf:"1"`
-	EndpointOverridePath bool   `yaml:"overridePath" protobuf:"2"`
+	EndpointEndpoint     string    `yaml:"endpoint" protobuf:"1"`
+	EndpointOverridePath bool      `yaml:"overridePath" protobuf:"2"`
+	PeerCache            PeerCache `yaml:"peerCache,omitempty" protobuf:"3"`
 }
 
 // Endpoint implements the Registries interface.

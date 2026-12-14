@@ -45,28 +45,3 @@ func (m *MultiPathFS) Open(name string) (fs.File, error) {
 
 	return nil, multiErr.ErrorOrNil()
 }
-
-// Stat returns a [fs.FileInfo] describing the named file.
-func (m *MultiPathFS) Stat(name string) (fs.FileInfo, error) {
-	var multiErr *multierror.Error
-
-	for root := range m.fsIt {
-		abs, err := filepath.Abs(root)
-		if err != nil {
-			return nil, err
-		}
-
-		r, err := os.Stat(filepath.Join(abs, name))
-		if err == nil {
-			return r, nil
-		}
-
-		multiErr = multierror.Append(multiErr, err)
-	}
-
-	if multiErr == nil {
-		return nil, os.ErrNotExist
-	}
-
-	return nil, multiErr.ErrorOrNil()
-}

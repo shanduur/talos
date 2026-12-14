@@ -50,6 +50,7 @@ var (
 	airgapped           bool
 	virtiofsd           bool
 	nfs                 bool
+	peerImageCache      bool
 	ipmi                bool
 	numaNodes           int
 	race                bool
@@ -164,6 +165,7 @@ func TestIntegration(t *testing.T) {
 				Airgapped:               airgapped,
 				Virtiofsd:               virtiofsd,
 				NFS:                     nfs,
+				PeerImageCache:          peerImageCache,
 				IPMI:                    ipmi,
 				NUMANodes:               numaNodes,
 				Race:                    race,
@@ -248,6 +250,7 @@ func init() {
 	flag.BoolVar(&airgapped, "talos.airgapped", false, "Marker to skip tests that should not be run on airgapped talos cluster")
 	flag.BoolVar(&virtiofsd, "talos.virtiofsd", false, "Marker to skip tests that should not be run without virtiofsd")
 	flag.BoolVar(&nfs, "talos.nfs", false, "enable tests for the embedded NFS server and external volumes")
+	flag.BoolVar(&peerImageCache, "talos.peer-image-cache", false, "test offline peer pulls on a disposable two-node QEMU cluster (restarts CRI)")
 	flag.BoolVar(&ipmi, "talos.ipmi", false, "Marker to skip tests that should not be run without an emulated BMC (IPMI)")
 	flag.IntVar(&numaNodes, "talos.numa-nodes", 0, "Expected NUMA nodes per machine, matching cluster create --numa-nodes (0 skips the test)")
 	flag.BoolVar(&skipEphemeralPolicy, "talos.skip-ephemeral-policy", false,

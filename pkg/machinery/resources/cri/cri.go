@@ -21,7 +21,7 @@ import (
 
 //go:generate go tool github.com/siderolabs/talos/tools/redactgen -header-file ../../../../hack/boilerplate.txt -o redact.generated.go .
 
-//go:generate go tool github.com/dmarkham/enumer -type=ImageCacheStatus -type=ImageCacheCopyStatus -linecomment -text
+//go:generate go tool github.com/dmarkham/enumer -type=ImageCacheStatus -type=ImageCacheCopyStatus -type=PeerCache -linecomment -text
 
 // NamespaceName contains resources related to stats.
 const NamespaceName resource.Namespace = "cri"
