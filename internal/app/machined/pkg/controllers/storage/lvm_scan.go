@@ -136,7 +136,7 @@ func (ctrl *LVMScanController) Run(ctx context.Context, r controller.Runtime, lo
 var excludedLVMDevice = regexp.MustCompile(`^/dev/(drbd|nbd|rbd|zd)[0-9]+(p[0-9]+)?$`)
 
 func skipLVMDevice(spec *block.DiscoveredVolumeSpec) bool {
-	return spec.DevPath == "" || excludedLVMDevice.MatchString(spec.DevPath)
+	return spec.DMSuspended || spec.DevPath == "" || excludedLVMDevice.MatchString(spec.DevPath)
 }
 
 const lvmScanTimeout = time.Minute

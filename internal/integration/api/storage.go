@@ -1973,6 +1973,58 @@ func (suite *StorageSuite) testLVMOnEncryptedRawVolumes(vgEnc, selector string) 
 		"no PV in %q on the opened device (ciphertext %v, opened %v)", vgEnc, ciphertext, opened)
 
 	suite.assertVGStatus(nodeCtx, vgEnc, opened)
+	suite.assertPVResume(nodeCtx, node, opened[0], vgEnc)
+}
+
+func (suite *StorageSuite) assertPVResume(ctx context.Context, node, path, vg string) {
+	id := filepath.Base(path)
+	suite.Require().True(strings.HasPrefix(id, "dm-"), "expected a device-mapper path, got %s", path)
+
+	waitForPV := func(suspended bool) {
+		suite.Require().Eventually(func() bool {
+			volume, err := safe.StateGetByID[*block.DiscoveredVolume](ctx, suite.Client.State(), id)
+			if err != nil || volume.TypedSpec().Name != "lvm2-pv" || volume.TypedSpec().DMSuspended != suspended {
+				return false
+			}
+
+			pvs, err := safe.StateListAll[*storageres.LVMPhysicalVolumeStatus](ctx, suite.Client.State())
+			if err != nil {
+				return false
+			}
+
+			for pv := range pvs.All() {
+				if pv.TypedSpec().VGName == vg {
+					return !suspended
+				}
+			}
+
+			return suspended
+		}, 30*time.Second, time.Second, "PV %s did not reflect suspended=%t", path, suspended)
+	}
+
+	waitForPV(false)
+
+	const dmsetup = "/usr/bin/dmsetup"
+
+	func() {
+		defer func() {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+
+			out, code := suite.RunDebugContainer(cleanupCtx, node, dmsetup, "resume", "--noudevsync", path)
+			suite.Require().Zero(code, "resume %s: %s", path, out)
+		}()
+
+		out, code := suite.RunDebugContainer(ctx, node, dmsetup, "suspend", "--noudevsync", path)
+		suite.Require().Zero(code, "suspend %s: %s", path, out)
+
+		out, code = suite.RunDebugContainer(ctx, node, "/nix/var/nix/profiles/default/bin/busybox", "sh", "-c",
+			`echo change > "/sys/class/block/$1/uevent"`, "trigger", id)
+		suite.Require().Zero(code, "trigger discovery for %s: %s", path, out)
+		waitForPV(true)
+	}()
+
+	waitForPV(false)
 }
 
 // TestLVMExtendOnEncryptedRawVolumes grows a VG on encrypted raw volumes.

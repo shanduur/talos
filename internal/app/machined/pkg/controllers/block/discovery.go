@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/cosi-project/runtime/pkg/controller"
@@ -257,6 +258,23 @@ func (ctrl *DiscoveryController) probeDevice(ctx context.Context, r controller.R
 	logger = logger.With(zap.String("device", id))
 	devPath := filepath.Join("/dev", id)
 
+	suspended, err := dmSuspended(device.TypedSpec().DevicePath)
+	if err != nil {
+		return err
+	}
+
+	if suspended {
+		return safe.WriterModify(ctx, r, block.NewDiscoveredVolume(block.NamespaceName, id), func(dv *block.DiscoveredVolume) error {
+			dv.TypedSpec().DMSuspended = true
+			dv.TypedSpec().DevPath = devPath
+			dv.TypedSpec().DevicePath = device.TypedSpec().DevicePath
+			dv.TypedSpec().Type = device.TypedSpec().Type
+			dv.TypedSpec().Parent = device.TypedSpec().Parent
+
+			return nil
+		})
+	}
+
 	bd, err := blockdev.NewFromPath(devPath)
 	if err != nil {
 		// the device might be gone between the event and the probe, e.g. a partition which is removed and
@@ -306,6 +324,7 @@ func (ctrl *DiscoveryController) probeDevice(ctx context.Context, r controller.R
 	logger.Debug("probed device", zap.Any("info", info))
 
 	if err = safe.WriterModify(ctx, r, block.NewDiscoveredVolume(block.NamespaceName, id), func(dv *block.DiscoveredVolume) error {
+		dv.TypedSpec().DMSuspended = false
 		dv.TypedSpec().DevPath = devPath
 		dv.TypedSpec().Type = device.TypedSpec().Type
 		dv.TypedSpec().DevicePath = device.TypedSpec().DevicePath
@@ -422,6 +441,23 @@ func (ctrl *DiscoveryController) probeDevice(ctx context.Context, r controller.R
 	return nil
 }
 
+func dmSuspended(devicePath string) (bool, error) {
+	if devicePath == "" {
+		return false, nil
+	}
+
+	data, err := os.ReadFile(filepath.Join(devicePath, "dm", "suspended"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("read device-mapper suspension state: %w", err)
+	}
+
+	return strings.TrimSpace(string(data)) == "1", nil
+}
+
 // isDeviceGone checks whether the error from opening a device means that the device is not there anymore.
 func isDeviceGone(err error) bool {
 	return errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENXIO) || errors.Is(err, unix.ENODEV)
@@ -435,7 +471,13 @@ func (ctrl *DiscoveryController) writeNestedVolume(
 	partID, partDevPath, partDevicePath, parentID, parentDevPath string,
 	info *blkid.Info, nested blkid.NestedProbeResult,
 ) error {
+	suspended, err := dmSuspended(partDevicePath)
+	if err != nil {
+		return err
+	}
+
 	if err := safe.WriterModify(ctx, r, block.NewDiscoveredVolume(block.NamespaceName, partID), func(dv *block.DiscoveredVolume) error {
+		dv.TypedSpec().DMSuspended = suspended
 		dv.TypedSpec().Type = "partition"
 		dv.TypedSpec().DevPath = partDevPath
 		dv.TypedSpec().DevicePath = partDevicePath

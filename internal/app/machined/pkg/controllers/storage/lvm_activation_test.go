@@ -147,6 +147,52 @@ func (suite *LVMActivationSuite) assertActivatedThroughMap() {
 	suite.Assert().ElementsMatch([]string{"/dev/sdi", "/dev/sdj"}, suite.lvm.forgotten)
 }
 
+func (suite *LVMActivationSuite) TestActivationAfterResume() {
+	suite.lvm.mu.Lock()
+	suite.lvm.staleRecord = false
+	suite.lvm.mu.Unlock()
+
+	volume := block.NewDiscoveredVolume(block.NamespaceName, "dm-0")
+	volume.TypedSpec().DevPath = "/dev/dm-0"
+	volume.TypedSpec().DMSuspended = true
+	suite.Create(volume)
+
+	pv := block.NewDiscoveredVolume(block.NamespaceName, "dm-1")
+	pv.TypedSpec().DevPath = "/dev/dm-1"
+	pv.TypedSpec().Name = "lvm2-pv"
+	pv.TypedSpec().DMSuspended = true
+	suite.Create(pv)
+
+	suite.createPV("sda")
+	suite.startController()
+
+	suite.Require().Eventually(func() bool {
+		suite.lvm.mu.Lock()
+		defer suite.lvm.mu.Unlock()
+
+		return slices.Contains(suite.lvm.autoScans, "/dev/sda")
+	}, 2*time.Second, 50*time.Millisecond)
+
+	ctest.UpdateWithConflicts(suite, volume, func(dv *block.DiscoveredVolume) error {
+		dv.TypedSpec().DMSuspended = false
+		dv.TypedSpec().Name = "lvm2-pv"
+
+		return nil
+	})
+
+	suite.Require().Eventually(func() bool {
+		suite.lvm.mu.Lock()
+		defer suite.lvm.mu.Unlock()
+
+		return slices.Equal(suite.lvm.activated, []string{"vg0"})
+	}, 2*time.Second, 50*time.Millisecond)
+
+	suite.lvm.mu.Lock()
+	defer suite.lvm.mu.Unlock()
+
+	suite.NotContains(suite.lvm.autoScans, "/dev/dm-1")
+}
+
 func (suite *LVMActivationSuite) TestExcludedPVs() {
 	for _, id := range []string{"drbd1000", "nbd0p1", "rbd0", "zd16p2", "vda1"} {
 		suite.createPV(id)

@@ -60,6 +60,7 @@ message DiscoveredVolumeSpec {
   string pretty_size = 19;
   // Offset of the partition/volume inside Parent device (in bytes).
   uint64 offset = 20;
+  bool dm_suspended = 21;
 }
 
 // DiscoveredVolumesStatusSpec is the spec for discovered volumes status.

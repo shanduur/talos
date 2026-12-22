@@ -55,6 +55,8 @@ type DiscoveredVolumeSpec struct {
 	PartitionType  string `yaml:"partition_type,omitempty" protobuf:"11"`
 	PartitionLabel string `yaml:"partition_label,omitempty" protobuf:"12"`
 	PartitionIndex uint   `yaml:"partition_index,omitempty" protobuf:"13"`
+
+	DMSuspended bool `yaml:"dm_suspended,omitempty" protobuf:"21"`
 }
 
 // SetSize sets the size of the DiscoveredVolume, including the pretty size.

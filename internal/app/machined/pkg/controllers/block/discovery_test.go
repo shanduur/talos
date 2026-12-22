@@ -127,6 +127,31 @@ func (suite *DiscoverySuite) TestDeviceGone() {
 	rtestutils.AssertNoResource[*block.DiscoveredVolume](suite.Ctx(), suite.T(), suite.State(), goneID)
 }
 
+func (suite *DiscoverySuite) TestSuspendedDevice() {
+	const id = "talos-test-suspended"
+
+	device := newDiskDevice(id, 1)
+	device.TypedSpec().DevicePath = suite.T().TempDir()
+	dmDir := filepath.Join(device.TypedSpec().DevicePath, "dm")
+	suite.Require().NoError(os.Mkdir(dmDir, 0o700))
+	flag := filepath.Join(dmDir, "suspended")
+	suite.Require().NoError(os.WriteFile(flag, []byte("1\n"), 0o600))
+
+	suite.Require().NoError(suite.Runtime().RegisterController(&blockctrls.DiscoveryController{}))
+	suite.Create(device)
+
+	ctest.AssertResource(suite, id, func(volume *block.DiscoveredVolume, asrt *assert.Assertions) {
+		asrt.True(volume.TypedSpec().DMSuspended)
+		asrt.Equal("/dev/"+id, volume.TypedSpec().DevPath)
+	})
+
+	suite.Require().NoError(os.WriteFile(flag, []byte("0\n"), 0o600))
+
+	device.TypedSpec().Generation++
+	suite.Update(device)
+	ctest.AssertNoResource[*block.DiscoveredVolume](suite, id)
+}
+
 func newPartitionDevice(id, parent string, generation int) *block.Device {
 	dev := block.NewDevice(block.NamespaceName, id)
 	dev.TypedSpec().Type = block.DeviceTypePartition

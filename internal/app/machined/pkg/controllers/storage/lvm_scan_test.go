@@ -153,6 +153,40 @@ func (suite *LVMScanSuite) TestEmitsStatusesFromScanResults() {
 	}
 }
 
+func (suite *LVMScanSuite) TestReportsAfterResume() {
+	suite.discover("sda", "lvm2-pv")
+	volume := suite.discover("dm-0", "lvm2-pv")
+
+	for i, suspended := range []bool{true, false} {
+		ctest.UpdateWithConflicts(suite, volume, func(dv *block.DiscoveredVolume) error {
+			dv.TypedSpec().DMSuspended = suspended
+
+			return nil
+		})
+
+		suite.scanner.set(nil, nil, nil)
+		suite.bumpRefresh(i + 1)
+
+		suite.Require().Eventually(func() bool {
+			suite.scanner.mu.Lock()
+			defer suite.scanner.mu.Unlock()
+
+			return len(suite.scanner.calls) == 3
+		}, 2*time.Second, 50*time.Millisecond)
+
+		want := []string{"/dev/sda"}
+		if !suspended {
+			want = append(want, "/dev/dm-0")
+		}
+
+		suite.scanner.mu.Lock()
+		for _, devices := range suite.scanner.calls {
+			suite.ElementsMatch(want, devices)
+		}
+		suite.scanner.mu.Unlock()
+	}
+}
+
 func (suite *LVMScanSuite) TestFiltersOrphanPVsWithEmptyUUID() {
 	// `pvs -a` reports every block device; non-PV rows come back with an
 	// empty UUID and must not produce resources.

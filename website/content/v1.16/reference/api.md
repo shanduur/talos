@@ -7566,6 +7566,7 @@ DiscoveredVolumeSpec is the spec for DiscoveredVolumes resource.
 | parent_dev_path | [string](#string) |  |  |
 | pretty_size | [string](#string) |  |  |
 | offset | [uint64](#uint64) |  | Offset of the partition/volume inside Parent device (in bytes). |
+| dm_suspended | [bool](#bool) |  |  |
 
 
 

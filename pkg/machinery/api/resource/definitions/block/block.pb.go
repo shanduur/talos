@@ -221,6 +221,7 @@ type DiscoveredVolumeSpec struct {
 	PrettySize          string `protobuf:"bytes,19,opt,name=pretty_size,json=prettySize,proto3" json:"pretty_size,omitempty"`
 	// Offset of the partition/volume inside Parent device (in bytes).
 	Offset        uint64 `protobuf:"varint,20,opt,name=offset,proto3" json:"offset,omitempty"`
+	DmSuspended   bool   `protobuf:"varint,21,opt,name=dm_suspended,json=dmSuspended,proto3" json:"dm_suspended,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -393,6 +394,13 @@ func (x *DiscoveredVolumeSpec) GetOffset() uint64 {
 		return x.Offset
 	}
 	return 0
+}
+
+func (x *DiscoveredVolumeSpec) GetDmSuspended() bool {
+	if x != nil {
+		return x.DmSuspended
+	}
+	return false
 }
 
 // DiscoveredVolumesStatusSpec is the spec for discovered volumes status.
@@ -3391,7 +3399,7 @@ const file_resource_definitions_block_block_proto_rawDesc = "" +
 	"\vdevice_path\x18\a \x01(\tR\n" +
 	"devicePath\x12\x16\n" +
 	"\x06parent\x18\b \x01(\tR\x06parent\x12 \n" +
-	"\vsecondaries\x18\t \x03(\tR\vsecondaries\"\xff\x04\n" +
+	"\vsecondaries\x18\t \x03(\tR\vsecondaries\"\xa2\x05\n" +
 	"\x14DiscoveredVolumeSpec\x12\x12\n" +
 	"\x04size\x18\x01 \x01(\x04R\x04size\x12\x1f\n" +
 	"\vsector_size\x18\x02 \x01(\x04R\n" +
@@ -3418,7 +3426,8 @@ const file_resource_definitions_block_block_proto_rawDesc = "" +
 	"\x0fparent_dev_path\x18\x12 \x01(\tR\rparentDevPath\x12\x1f\n" +
 	"\vpretty_size\x18\x13 \x01(\tR\n" +
 	"prettySize\x12\x16\n" +
-	"\x06offset\x18\x14 \x01(\x04R\x06offset\"3\n" +
+	"\x06offset\x18\x14 \x01(\x04R\x06offset\x12!\n" +
+	"\fdm_suspended\x18\x15 \x01(\bR\vdmSuspended\"3\n" +
 	"\x1bDiscoveredVolumesStatusSpec\x12\x14\n" +
 	"\x05ready\x18\x01 \x01(\bR\x05ready\"7\n" +
 	"\x1bDiscoveryRefreshRequestSpec\x12\x18\n" +
